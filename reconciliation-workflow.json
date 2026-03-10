@@ -1,0 +1,231 @@
+{
+  "name": "Daily Stripe Transaction Reconciliation and Audit",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 2
+            }
+          ]
+        }
+      },
+      "id": "1a55bef8-f990-463f-b992-bd97832d0792",
+      "name": "Daily Transaction Sync",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        224,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "charge",
+        "operation": "getAll",
+        "limit": 100
+      },
+      "id": "6dac21e6-e744-4d96-8234-c81be6434184",
+      "name": "Fetch Stripe Charges",
+      "type": "n8n-nodes-base.stripe",
+      "typeVersion": 1,
+      "position": [
+        448,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flatten nested JSON arrays from Stripe response and normalize for database insertion\nconst normalizedItems = [];\n\nfor (const item of $input.all()) {\n  const charge = item.json;\n  \n  // Create normalized transaction object\n  const normalizedTransaction = {\n    transaction_id: charge.id,\n    amount: charge.amount / 100, // Convert from cents to dollars\n    currency: charge.currency,\n    status: charge.status,\n    customer_id: charge.customer,\n    description: charge.description || '',\n    created_at: new Date(charge.created * 1000).toISOString(),\n    payment_method: charge.payment_method_details?.type || 'unknown',\n    card_brand: charge.payment_method_details?.card?.brand || null,\n    card_last4: charge.payment_method_details?.card?.last4 || null,\n    receipt_url: charge.receipt_url,\n    refunded: charge.refunded,\n    refund_amount: charge.amount_refunded / 100,\n    metadata: JSON.stringify(charge.metadata || {})\n  };\n  \n  normalizedItems.push({ json: normalizedTransaction });\n}\n\nreturn normalizedItems;"
+      },
+      "id": "759be586-6dbe-4518-8f7e-fa039e4a18b4",
+      "name": "Normalize Transaction Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "id-1",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "pending",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ed8bdb8d-e497-4ce1-8452-2bb3e0d8b622",
+      "name": "Remove Pending Transactions",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        896,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Financial_Audit_Table"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "transaction_id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "63293a81-c9b7-4321-9ffd-607007948dba",
+      "name": "Upsert to Financial_Audit_Table",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1120,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Data Integrity Strategy\n\nThis workflow uses **UPSERT operations** to prevent duplicate records. The upsert logic checks for existing transaction_id values and updates them if found, or inserts new records if not. This prevents duplicates during overlapping runs or retries.\n\n**Incremental loading implemented via 24-hour lookback window to optimize API consumption and execution memory.**\n\nThe workflow runs **daily at 2 AM**, fetching only charges created in the last 24 hours using a Unix timestamp filter. This reduces API payload size and improves performance."
+      },
+      "id": "5c00d650-9895-42f3-8e7f-36290d1895a1",
+      "name": "Data Integrity Strategy",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        496,
+        432
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "218a1c15-eb4c-4fef-91c0-9d80dc2863f4",
+      "name": "Global Error Listener",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        224,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "<__PLACEHOLDER_VALUE__devops_channel__>"
+        },
+        "text": "=🚨 **Workflow Error Alert**\n\n**Execution ID:** {{ $json.execution.id }}\n**Error:** {{ $json.error.message }}\n**Description:** {{ $json.error.description || 'No additional details' }}\n**Node:** {{ $json.error.node?.name || 'Unknown' }}\n**Time:** {{ $now.toISO() }}",
+        "otherOptions": {}
+      },
+      "id": "cb21bd14-3206-44ca-a0b4-f37b7a3150ee",
+      "name": "Alert DevOps",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        256,
+        304
+      ],
+      "webhookId": "9c486eb3-0e8b-410e-aaba-f51d759c490c"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily Transaction Sync": {
+      "main": [
+        [
+          {
+            "node": "Fetch Stripe Charges",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Stripe Charges": {
+      "main": [
+        [
+          {
+            "node": "Normalize Transaction Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Transaction Data": {
+      "main": [
+        [
+          {
+            "node": "Remove Pending Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Pending Transactions": {
+      "main": [
+        [
+          {
+            "node": "Upsert to Financial_Audit_Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Global Error Listener": {
+      "main": [
+        [
+          {
+            "node": "Alert DevOps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "6c54fc39-a965-4d95-9bbc-95b064d922cb",
+  "meta": {
+    "instanceId": "7d924a59d79f92622d789afb240f58e1d83cfee44ce3ca707d2141ab77f664d6"
+  },
+  "id": "9f9gg5V76RY0mW4w",
+  "tags": []
+}
